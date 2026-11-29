@@ -1,0 +1,16 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "ports": [8080, 8000, 8888, 9000, 9090],
+    "auto_open_browser": true
+  },
+  "ai": {
+    "enabled": true,
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "sk-a00bf5484def4ae0b64465f08f81a00b",
+    "model": "deepseek-chat",
+    "timeout": 30,
+    "max_tokens": 700
+  },
+  "demo_accounts": true
+}

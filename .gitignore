@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+01_系统源码/data/linktalk.db-wal
+01_系统源码/data/linktalk.db-shm
+01_系统源码/data/server_info.json
+01_系统源码/data/selftest_*
+.DS_Store
+Thumbs.db
