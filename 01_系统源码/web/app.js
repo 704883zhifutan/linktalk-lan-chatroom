@@ -33,6 +33,7 @@
     roomSeq: 0,
     authTab: "login",
     sendLock: false,
+    pendingImage: null,          // { file, url }
     lastTypingSent: 0,
     emojiOpen: false,
     visualTimer: null,
@@ -229,6 +230,8 @@
   function clearSession() {
     stopRealtime();
     closeVisual();
+    closeImageView();
+    clearPendingImage();
     saveToken("");
     state.user = null;
     state.server = null;
@@ -524,17 +527,30 @@
       (isAi ? '<span class="tag">AI</span>' : "") +
       "<time>" + time + "</time></div>";
 
-    let bubble = formatMessage(msg.content);
-    if (isAi && !msg.pending) {
-      bubble += '<span class="ai-foot">LinkTalk AI · @AI 可继续追问</span>';
-    }
-    if (msg.failed) {
-      bubble += '<span class="ai-foot" style="color:#ffd2d2">发送失败，请重试</span>';
+    let bubble;
+    let bubbleCls = "bubble";
+    if (msg.kind === "image") {
+      const src = msg.previewUrl || msg.content || "";
+      // 服务端只发 /uploads/...；本地乐观气泡用 blob: 预览。
+      const safeSrc = /^(\/uploads\/|blob:)/.test(src) ? src : "";
+      bubbleCls += " image-bubble";
+      bubble = safeSrc
+        ? '<button type="button" class="img-msg" data-img="' + escapeHtml(safeSrc) + '">' +
+          '<img src="' + escapeHtml(safeSrc) + '" alt="图片消息" loading="lazy"></button>'
+        : '<span class="muted">图片加载失败</span>';
+    } else {
+      bubble = formatMessage(msg.content);
+      if (isAi && !msg.pending) {
+        bubble += '<span class="ai-foot">LinkTalk AI · @AI 可继续追问</span>';
+      }
+      if (msg.failed) {
+        bubble += '<span class="ai-foot" style="color:#ffd2d2">发送失败，请重试</span>';
+      }
     }
 
     return '<div class="' + cls + '" data-msg-id="' + escapeHtml(String(msg.id)) + '">' +
       avatarHtml(msg.user, "") +
-      '<div class="msg-main">' + head + '<div class="bubble">' + bubble + "</div></div></div>";
+      '<div class="msg-main">' + head + '<div class="' + bubbleCls + '">' + bubble + "</div></div></div>";
   }
 
   function renderMessages(opts) {
@@ -561,6 +577,16 @@
         html += messageNode(msg);
       });
       box.innerHTML = html;
+    }
+
+    // 图片是异步解码的，初次渲染时高度按 0 计算；加载完成后如果原本贴底，就重新贴底。
+    if (opts.stick || wasNear) {
+      Array.prototype.forEach.call(box.querySelectorAll("img"), function (img) {
+        if (img.complete) return;
+        img.addEventListener("load", function () {
+          scroller.scrollTop = scroller.scrollHeight;
+        }, { once: true });
+      });
     }
 
     const newH = scroller.scrollHeight;
@@ -595,7 +621,7 @@
     const room = state.rooms.find(function (r) { return r.id === msg.room_id; });
     if (!room) return;
     room.last_message = {
-      content: msg.content.slice(0, 60),
+      content: msg.kind === "image" ? "[图片]" : msg.content.slice(0, 60),
       kind: msg.kind,
       nickname: msg.kind === "ai" ? "AI 助手" : msg.user.nickname,
       created_at: msg.created_at,
@@ -610,20 +636,74 @@
     renderRooms();
   }
 
+  /* ------------------------------ 图片选择 ------------------------------ */
+  const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+  const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+  function clearPendingImage() {
+    if (state.pendingImage && state.pendingImage.url) {
+      URL.revokeObjectURL(state.pendingImage.url);
+    }
+    state.pendingImage = null;
+    const draft = $("#image-draft");
+    if (draft) draft.hidden = true;
+    const input = $("#image-input");
+    if (input) input.value = "";
+    updateSendState();
+  }
+
+  function setPendingImage(file) {
+    if (!file) return;
+    if (IMAGE_TYPES.indexOf(file.type) < 0) {
+      toast("只支持 PNG / JPG / GIF / WebP 图片", "error");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      toast("图片不能超过 5 MB", "error");
+      return;
+    }
+    clearPendingImage();
+    const url = URL.createObjectURL(file);
+    state.pendingImage = { file: file, url: url };
+    $("#image-draft-img").src = url;
+    $("#image-draft-name").textContent = file.name || "剪贴板图片";
+    $("#image-draft-size").textContent = Math.max(1, Math.round(file.size / 1024)) + " KB";
+    $("#image-draft").hidden = false;
+    updateSendState();
+    $("#input").focus();
+  }
+
+  function fileToBase64(file) {
+    return new Promise(function (resolve, reject) {
+      const reader = new FileReader();
+      reader.onload = function () {
+        const result = String(reader.result || "");
+        resolve(result.indexOf(",") >= 0 ? result.split(",", 2)[1] : result);
+      };
+      reader.onerror = function () { reject(new Error("读取图片失败")); };
+      reader.readAsDataURL(file);
+    });
+  }
+
   /* ------------------------------ 发送消息 ------------------------------ */
   async function sendMessage() {
     const input = $("#input");
     const content = input.value.trim();
-    if (!content || !state.roomId || state.sendLock) return;
+    const image = state.pendingImage;
+    if ((!content && !image) || !state.roomId || state.sendLock) return;
     if (content.length > 2000) { toast("消息最多 2000 个字符", "error"); return; }
 
     const cid = uuid();
     const me = state.user;
+    if (image && content) {
+      toast("图片会单独发送，文字保留在输入框", "info");
+    }
     const optimistic = {
       id: "tmp-" + cid,
       room_id: state.roomId,
-      kind: "text",
-      content: content,
+      kind: image ? "image" : "text",
+      content: image ? image.url : content,
+      previewUrl: image ? image.url : null,
       created_at: new Date().toISOString().slice(0, 19),
       client_id: cid,
       pending: true,
@@ -632,19 +712,36 @@
     state.messages.push(optimistic);
     renderMessages({ stick: true });
 
-    input.value = "";
-    autoGrow();
-    updateSendState();
+    if (!image) {
+      input.value = "";
+      autoGrow();
+      updateSendState();
+    }
     state.sendLock = true;
 
     try {
+      let imageUrl = null;
+      if (image) {
+        const b64 = await fileToBase64(image.file);
+        const up = await api("/api/upload", {
+          method: "POST",
+          body: { data: b64, mime: image.file.type, name: image.file.name || "image" },
+        });
+        imageUrl = up.url;
+        optimistic.content = imageUrl;
+        optimistic.previewUrl = null;
+        renderMessages({ stick: true });
+      }
       const data = await api("/api/rooms/" + state.roomId + "/messages", {
         method: "POST",
-        body: { content: content, client_id: cid },
+        body: image
+          ? { content: imageUrl, kind: "image", client_id: cid }
+          : { content: content, client_id: cid },
       });
       upsertMessage(data.message);
       renderMessages({ stick: true });
       updateRoomPreview(data.message);
+      if (image) clearPendingImage();
     } catch (err) {
       const idx = state.messages.findIndex(function (m) { return m.client_id === cid; });
       if (idx >= 0) {
@@ -652,8 +749,8 @@
         state.messages[idx].failed = true;
       }
       renderMessages({ stick: false });
-      toast(err.message || "消息发送失败", "error");
-      if (!input.value.trim()) {
+      toast(err.message || (image ? "图片发送失败" : "消息发送失败"), "error");
+      if (!image && !input.value.trim()) {
         input.value = content;
         autoGrow();
         updateSendState();
@@ -1246,7 +1343,7 @@
   function updateSendState() {
     const input = $("#input");
     const len = input.value.trim().length;
-    $("#send-btn").disabled = !len;
+    $("#send-btn").disabled = !len && !state.pendingImage;
     const cc = $("#char-count");
     cc.textContent = len > 1500 ? len + " / 2000" : "";
   }
@@ -1281,6 +1378,19 @@
       if (!btn) return;
       insertEmoji(btn.dataset.emoji);
     });
+  }
+
+  function openImageView(src) {
+    if (!src) return;
+    $("#image-view-img").src = src;
+    $("#image-view").hidden = false;
+  }
+
+  function closeImageView() {
+    const view = $("#image-view");
+    if (!view || view.hidden) return;
+    view.hidden = true;
+    $("#image-view-img").src = "";
   }
 
   /* ------------------------------ 事件绑定 ------------------------------ */
@@ -1385,6 +1495,47 @@
       pop.hidden = !pop.hidden;
       state.emojiOpen = !pop.hidden;
     });
+
+    $("#image-btn").addEventListener("click", function () {
+      $("#image-input").click();
+    });
+    $("#image-input").addEventListener("change", function () {
+      const file = this.files && this.files[0];
+      if (file) setPendingImage(file);
+    });
+    $("#image-draft-remove").addEventListener("click", clearPendingImage);
+    $("#messages").addEventListener("click", function (e) {
+      const btn = e.target.closest(".img-msg[data-img]");
+      if (btn) openImageView(btn.dataset.img);
+    });
+    $("#image-view").addEventListener("click", function (e) {
+      if (e.target === $("#image-view") || e.target.closest("#image-view-close")) {
+        closeImageView();
+      }
+    });
+    input.addEventListener("paste", function (e) {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.indexOf("image/") === 0) {
+          const file = items[i].getAsFile();
+          if (file) {
+            e.preventDefault();
+            setPendingImage(file);
+            return;
+          }
+        }
+      }
+    });
+    $("#composer").addEventListener("dragover", function (e) {
+      e.preventDefault();
+    });
+    $("#composer").addEventListener("drop", function (e) {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) {
+        e.preventDefault();
+        setPendingImage(files[0]);
+      }
+    });
     document.addEventListener("click", function (e) {
       const pop = $("#emoji-pop");
       if (!pop || pop.hidden) return;
@@ -1450,6 +1601,7 @@
 
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
+        if (!$("#image-view").hidden) { closeImageView(); return; }
         if (!$("#visual-view").hidden) { closeVisual(); return; }
         closeModal();
         closePanelMobile();

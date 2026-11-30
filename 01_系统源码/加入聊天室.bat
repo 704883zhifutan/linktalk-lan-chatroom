@@ -17,11 +17,11 @@ if not defined PY_CMD (
     python -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>nul && set "PY_CMD=python"
 )
 if not defined PY_CMD (
-    echo [错误] 未找到 Python 3.10 及以上版本。
-    echo        请先安装 Python，并在安装时勾选 "Add Python to PATH"。
+    echo [提示] 这台电脑没有安装 Python。
+    echo        作为客户端不需要安装 Python，用浏览器就能加入。
     echo.
-    pause
-    exit /b 1
+    call :manual
+    exit /b 0
 )
 
 %PY_CMD% join.py %*
@@ -30,8 +30,19 @@ echo.
 if "%RC%"=="0" (
     echo 已尝试打开浏览器。若未自动打开，请复制上面的地址手动访问。
 ) else (
-    echo 没有加入成功，请按上面的提示检查网络或防火墙。
+    echo 没有自动找到服务端。
+    call :manual
 )
 echo 按任意键关闭此窗口……
 pause >nul
 exit /b %RC%
+
+:manual
+echo.
+echo [手动加入] 请输入服务端地址，直接回车取消。
+echo 地址示例：http://10.201.53.86:8080/
+set /p "URL=服务端地址: "
+if not defined URL exit /b 0
+if not "%URL:~0,4%"=="http" set "URL=http://%URL%"
+start "" "%URL%"
+exit /b 0

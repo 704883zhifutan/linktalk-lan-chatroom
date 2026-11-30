@@ -1,8 +1,16 @@
+# 本机私密配置：真实 API Key 只放在 config.json，永不提交
+01_系统源码/config.json
+
+# 运行时数据（首次启动会自动生成）
+01_系统源码/data/*.db
+01_系统源码/data/*.db-wal
+01_系统源码/data/*.db-shm
+01_系统源码/data/server_info.json
+01_系统源码/data/uploads/
+01_系统源码/data/selftest_*
+
+# Python 缓存
 __pycache__/
 *.pyc
-01_系统源码/data/linktalk.db-wal
-01_系统源码/data/linktalk.db-shm
-01_系统源码/data/server_info.json
-01_系统源码/data/selftest_*
 .DS_Store
 Thumbs.db

@@ -59,6 +59,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(APP_DIR, "web")
 DATA_DIR = os.path.join(APP_DIR, "data")
+UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 
 APP_NAME = "LinkTalk"
@@ -75,6 +76,34 @@ DISCOVERY_MAGIC = "LINKTALK_DISCOVER_V1"
 REQUEST_LOG: deque = deque(maxlen=300)
 REQUEST_TOTAL = 0
 REQUEST_LOCK = threading.Lock()
+
+# 图片消息：只接受浏览器直接可显示的位图，按文件头判断真实类型，避免伪造 MIME。
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+IMAGE_TYPES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+
+
+def sniff_image(blob: bytes) -> tuple[str, str] | None:
+    """根据文件头返回 (mime, ext)；无法识别时返回 None。"""
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", ".png"
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", ".jpg"
+    if blob.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", ".gif"
+    if len(blob) >= 12 and blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    return None
+
+
+def is_upload_url(value: str) -> bool:
+    return re.fullmatch(
+        r"/uploads/[a-f0-9]{24}\.(?:png|jpg|jpeg|gif|webp)", value or ""
+    ) is not None
 
 DEFAULT_CONFIG = {
     "server": {
@@ -246,6 +275,7 @@ class Database:
 
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(UPLOADS_DIR, exist_ok=True)
         self.path = path
         self.lock = threading.RLock()
         self.conn = sqlite3.connect(path, check_same_thread=False, timeout=10)
@@ -446,10 +476,39 @@ class AIService:
         self.max_tokens = int(self.ai_cfg.get("max_tokens") or 700)
         self.base_url = (self.ai_cfg.get("base_url") or "").rstrip("/")
         self._last_error = ""
+        try:
+            self._config_mtime = os.path.getmtime(CONFIG_PATH)
+        except OSError:
+            self._config_mtime = 0.0
+
+    def reload_if_changed(self) -> None:
+        """config.json 被修改后无需重启服务端，下一次 AI 调用自动加载新 Key。"""
+        try:
+            mtime = os.path.getmtime(CONFIG_PATH)
+        except OSError:
+            return
+        if mtime == self._config_mtime:
+            return
+        try:
+            cfg = load_config()
+        except Exception:
+            return
+        ai_cfg = cfg.get("ai", {})
+        self.cfg = cfg
+        self.ai_cfg = ai_cfg
+        self.api_key = (ai_cfg.get("api_key") or "").strip()
+        self.enabled = bool(ai_cfg.get("enabled", True))
+        self.model = ai_cfg.get("model") or "deepseek-chat"
+        self.timeout = int(ai_cfg.get("timeout") or 30)
+        self.max_tokens = int(ai_cfg.get("max_tokens") or 700)
+        self.base_url = (ai_cfg.get("base_url") or "").rstrip("/")
+        self._config_mtime = mtime
+        self._last_error = ""
 
     # -- 状态 -------------------------------------------------------------
     @property
     def online(self) -> bool:
+        self.reload_if_changed()
         return self.enabled and bool(self.api_key)
 
     def mode_label(self) -> str:
@@ -458,6 +517,7 @@ class AIService:
         return "离线智能引擎（未配置 API Key）"
 
     def status(self) -> dict:
+        self.reload_if_changed()
         return {
             "enabled": self.enabled,
             "online": self.online,
@@ -867,14 +927,14 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status: int, message: str, code: str = "error"):
         self._json(status, {"ok": False, "error": message, "code": code})
 
-    def _read_json(self) -> dict:
+    def _read_json(self, limit: int = 1_000_000) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
         if length <= 0:
             return {}
-        if length > 1_000_000:
+        if length > limit:
             raise ValueError("请求体过大")
         raw = self.rfile.read(length)
         try:
@@ -940,7 +1000,8 @@ class Handler(BaseHTTPRequestHandler):
             path = unquote(urlparse(self.path).path)
             if not path.startswith("/api/"):
                 return self._error(404, "接口不存在")
-            body = self._read_json()
+            # 图片上传是 base64 JSON，允许更大的请求体；其余接口保持 1 MB 上限。
+            body = self._read_json(9_000_000 if path == "/api/upload" else 1_000_000)
             return self._api_post(path, body)
         except ValueError as exc:
             return self._error(400, str(exc), "bad_request")
@@ -983,6 +1044,25 @@ class Handler(BaseHTTPRequestHandler):
     def _static(self, path: str):
         if path in ("/", ""):
             path = "/index.html"
+
+        # 图片消息：只暴露 data/uploads 下的随机文件名，禁止目录穿越。
+        if path.startswith("/uploads/"):
+            name = path[len("/uploads/"):]
+            if not re.fullmatch(r"[a-f0-9]{24}\.(?:png|jpg|jpeg|gif|webp)", name):
+                return self._error(404, "图片不存在")
+            safe = os.path.realpath(os.path.join(UPLOADS_DIR, name))
+            if not safe.startswith(os.path.realpath(UPLOADS_DIR)):
+                return self._error(403, "禁止访问")
+            if not os.path.isfile(safe):
+                return self._error(404, "图片不存在")
+            ctype = mimetypes.guess_type(safe)[0] or "application/octet-stream"
+            with open(safe, "rb") as f:
+                body = f.read()
+            return self._send(200, body, ctype, {
+                "Cache-Control": "public, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+            })
+
         safe = os.path.realpath(os.path.join(WEB_DIR, path.lstrip("/")))
         if not safe.startswith(os.path.realpath(WEB_DIR)):
             return self._error(403, "禁止访问")
@@ -1235,6 +1315,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/dm":
             return self._create_dm(body)
 
+        if path == "/api/upload":
+            user = self._require()
+            if not user:
+                return
+            return self._upload_image(user, body)
+
         m = re.fullmatch(r"/api/rooms/(\d+)/messages", path)
         if m:
             user = self._require()
@@ -1396,7 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             if last:
                 item["last_message"] = {
-                    "content": last["content"][:60],
+                    "content": "[图片]" if last["kind"] == "image" else last["content"][:60],
                     "kind": last["kind"],
                     "nickname": "AI 助手" if last["kind"] == "ai" else last["nickname"],
                     "created_at": last["created_at"],
@@ -1536,6 +1622,39 @@ class Handler(BaseHTTPRequestHandler):
             "has_more": len(rows) == limit,
         })
 
+    def _upload_image(self, user, body: dict):
+        """接收 base64 图片，按文件头校验后写入 data/uploads，返回站内 URL。"""
+        if not allow_rate(f"upload:{user['id']}", 10, 60):
+            return self._error(429, "上传太频繁了，请稍后再试")
+        raw = str(body.get("data") or "").strip()
+        if raw.startswith("data:") and "," in raw:
+            raw = raw.split(",", 1)[1]
+        raw = re.sub(r"\s+", "", raw)
+        if not raw:
+            return self._error(400, "图片内容为空")
+        try:
+            blob = base64.b64decode(raw, validate=True)
+        except (ValueError, TypeError):
+            return self._error(400, "图片编码无效")
+        if not blob:
+            return self._error(400, "图片内容为空")
+        if len(blob) > MAX_IMAGE_BYTES:
+            return self._error(413, "图片不能超过 5 MB")
+        kind = sniff_image(blob)
+        if not kind:
+            return self._error(400, "只支持 PNG / JPG / GIF / WebP 图片")
+        mime, ext = kind
+        name = secrets.token_hex(12) + ext
+        os.makedirs(UPLOADS_DIR, exist_ok=True)
+        with open(os.path.join(UPLOADS_DIR, name), "wb") as f:
+            f.write(blob)
+        return self._json(200, {
+            "ok": True,
+            "url": "/uploads/" + name,
+            "mime": mime,
+            "size": len(blob),
+        })
+
     def _post_message(self, user, room_id: int, body: dict):
         room = DB.one("SELECT * FROM rooms WHERE id=?", (room_id,))
         if not room:
@@ -1543,10 +1662,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self._can_access(room, user["id"]):
             return self._error(403, "你不在这个会话中")
         content = str(body.get("content") or "").strip()
-        if not content:
-            return self._error(400, "消息不能为空")
-        if len(content) > 2000:
-            return self._error(400, "消息最多 2000 个字符")
+        kind = "image" if body.get("kind") == "image" else "text"
+        if kind == "image":
+            # 只允许引用本服务端 /api/upload 生成的文件，防止外链和路径穿越。
+            if not is_upload_url(content):
+                return self._error(400, "图片地址无效，请重新上传")
+            name = content[len("/uploads/"):]
+            if not os.path.isfile(os.path.join(UPLOADS_DIR, name)):
+                return self._error(404, "图片不存在，请重新上传")
+        else:
+            if not content:
+                return self._error(400, "消息不能为空")
+            if len(content) > 2000:
+                return self._error(400, "消息最多 2000 个字符")
         if not allow_rate(f"msg:{user['id']}", 20, 10):
             return self._error(429, "发送太快了，请稍后再试")
         client_id = str(body.get("client_id") or "")[:64]
@@ -1557,8 +1685,8 @@ class Handler(BaseHTTPRequestHandler):
         )
         msg_id = DB.execute(
             "INSERT INTO messages(room_id,user_id,kind,content,client_id,created_at)"
-            " VALUES(?,?,'text',?,?,?)",
-            (room_id, user["id"], content, client_id, iso_now()),
+            " VALUES(?,?,?,?,?,?)",
+            (room_id, user["id"], kind, content, client_id, iso_now()),
         )
         row = DB.one(
             "SELECT m.*, u.nickname, u.color, u.is_bot FROM messages m"
@@ -1723,7 +1851,9 @@ def allow_rate(key: str, limit: int, window: int) -> bool:
 # ----------------------------------------------------------------------------
 class ChatHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Windows 下 SO_REUSEADDR 会让第二个进程也绑定成功，造成“两个服务端抢 8080”；
+    # 关闭复用后，重复启动会明确报端口占用，而不是悄悄起一个旧配置的进程。
+    allow_reuse_address = False
     request_queue_size = 128
 
 

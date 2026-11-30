@@ -1,4 +1,4 @@
-# LinkTalk · 局域网聊天室（全栈版 v2.1）
+# LinkTalk · 局域网聊天室（全栈版 v2.1 · 图片消息版）
 
 > 计算机网络课程设计 · 班级 F240117
 >
@@ -12,20 +12,22 @@ LinkTalk 是一个**零第三方依赖、离线可跑**的局域网聊天室。�
 
 - **浏览器即客户端**：同一 Wi-Fi 下手机、电脑打开网址即可加入，无需安装客户端。
 - **多频道 + 私信**：公共频道、仅双方可见的私信、未读计数、历史消息与已读位置。
+- **文字 + 图片消息**：图片按钮、拖拽、Ctrl+V 粘贴；服务端按文件头校验 PNG/JPEG/GIF/WebP，5 MB 上限，点击图片可放大；侧栏显示「[图片]」。
 - **SSE 实时推送**：消息、在线状态、正在输入、AI 思考状态即时到达；断线自动重连。
-- **AI 助手**：兼容 OpenAI 接口（默认 DeepSeek `deepseek-chat`），支持频道总结、回复建议、课程问答；没有 Key 或调用失败时自动回退本地规则引擎。
+- **AI 助手**：兼容 OpenAI 接口（默认 DeepSeek `deepseek-chat`），支持频道总结、回复建议、课程问答；没有 Key 或调用失败时自动回退本地规则引擎。修改 `config.json` 后下一次调用自动生效，无需重启。
 - **UDP 自动发现**：另一台电脑双击「加入聊天室.bat」，自动广播寻找服务端，无需手工输入 IP。
 - **系统透视**：实时展示请求流水、TCP 四元组、SSE 连接、静态资源、六张表结构与样本、六条课程知识点。
-- **43 项自动化测试**：`selftest.py` 自动起服务、独立数据库、跑完自动清理。
+- **48 项自动化测试**：`selftest.py` 自动起服务、独立数据库、跑完自动清理。
 
 ## 快速开始
 
 环境：Python 3.10+，无需安装任何第三方库。
 
-1. 双击 `01_系统源码/启动服务端.bat`（会自动找 Python、校验版本并打开浏览器）。
-2. 登录演示账号：`demo / demo123`，或点击「一键登录」。
-3. 同一局域网的另一个电脑双击 `01_系统源码/加入聊天室.bat`，会通过 UDP 47820 自动发现服务端并打开浏览器。
-4. 启动失败时双击 `01_系统源码/启动诊断.bat`，逐项检查 Python、配置、端口与防火墙。
+1. 把 `01_系统源码/config.example.json` 复制为 `01_系统源码/config.json`（不复制也能离线运行，AI 会走本地规则引擎）。
+2. 双击 `01_系统源码/启动服务端.bat`（会自动找 Python、校验版本并打开浏览器）。
+3. 登录演示账号：`demo / demo123`，或点击「一键登录」。
+4. 同一局域网的另一个电脑双击 `01_系统源码/加入聊天室.bat`，会通过 UDP 47820 自动发现服务端并打开浏览器。
+5. 启动失败时双击 `01_系统源码/启动诊断.bat`，逐项检查 Python、配置、端口与防火墙。
 
 | 演示账号 | 密码 | 昵称 |
 | --- | --- | --- |
@@ -33,12 +35,14 @@ LinkTalk 是一个**零第三方依赖、离线可跑**的局域网聊天室。�
 | lisi | demo123 | 李同学 |
 | wangwu | demo123 | 王同学 |
 
+首次启动会自动创建 `data/linktalk.db` 并写入演示账号与三个频道，不需要手动建库。
+
 ## 目录
 
 ```
-局域网聊天室_全栈交付包/
+LinkTalk/
 ├── 00_使用说明.txt
-├── 01_系统源码/          server.py · selftest.py · join.py · web/ · 启动脚本
+├── 01_系统源码/          server.py · selftest.py · join.py · db_view.py · web/ · 启动脚本
 ├── 02_文档/              README、部署、测试、接口、答辩讲稿、演示流程
 ├── 03_演讲PPT/           16 页答辩 PPT
 ├── 04_课程报告/          课程设计报告 v2.1（13 页）
@@ -47,14 +51,18 @@ LinkTalk 是一个**零第三方依赖、离线可跑**的局域网聊天室。�
 
 ## AI 配置
 
-编辑 `01_系统源码/config.json`：
+复制配置模板后填写自己的 Key：
+
+```bash
+cp 01_系统源码/config.example.json 01_系统源码/config.json
+```
 
 ```json
 {
   "ai": {
     "enabled": true,
     "base_url": "https://api.deepseek.com/v1",
-    "api_key": "sk-...",
+    "api_key": "sk-你的Key",
     "model": "deepseek-chat"
   }
 }
@@ -62,7 +70,7 @@ LinkTalk 是一个**零第三方依赖、离线可跑**的局域网聊天室。�
 
 不填 `api_key` 也能完整演示，服务端会使用本地规则引擎，并在界面上标注「本地规则引擎」。
 
-> 安全提示：公开仓库中的 `api_key` 已留空。请填写你自己的 Key，不要把真实 Key 提交到 Git。
+> 安全提示：`config.json` 已被 `.gitignore` 忽略，真实 Key 只保存在本机；仓库里只有 `config.example.json`，`api_key` 为空。不要把真实 Key 提交到 Git。
 
 ## 测试
 
@@ -71,26 +79,33 @@ cd 01_系统源码
 python selftest.py
 ```
 
-当前结果：**通过 43 项，失败 0 项**（9 组）。覆盖健康检查、注册登录、频道与消息、私信越权、AI 三种能力、SSE 推送、删除权限、系统透视与数据库可视化、退出登录。
+当前结果：**通过 48 项，失败 0 项**（10 组）。覆盖健康检查、注册登录、频道与消息、私信越权、AI 三种能力、SSE 推送、删除权限、系统透视与数据库可视化、图片消息、退出登录。
+
+## 图片消息接口
+
+```http
+POST /api/upload
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"data":"data:image/png;base64,...","mime":"image/png","name":"demo.png"}
+```
+
+返回 `{"ok":true,"url":"/uploads/<24位hex>.png","mime":"image/png","size":12345}`，再把 `url` 作为 `content`、`kind:"image"` 发送到 `/api/rooms/{id}/messages`。
 
 ## 技术栈
 
 - 服务端：Python 3.12+ 标准库 `http.server.ThreadingHTTPServer`、`sqlite3`、`threading`、`urllib`、`socket`
 - 前端：原生 HTML / CSS / JavaScript，无构建、无 CDN、无框架
 - 实时：HTTP/1.1 + Server-Sent Events（SSE）
-- 数据库：SQLite（WAL），6 张表
-- AI：OpenAI 兼容 `/chat/completions`，失败回退本地规则
+- 存储：SQLite 单文件（WAL 模式）
+- AI：OpenAI 兼容接口（默认 DeepSeek），失败自动回退本地规则引擎
 
 ## 文档
 
 - [使用说明](00_使用说明.txt)
-- [README](02_文档/01_README.md)
 - [部署与运行](02_文档/02_部署与运行.md)
 - [测试说明](02_文档/03_测试说明.md)
 - [接口与数据库设计](02_文档/04_接口与数据库设计.md)
 - [答辩讲稿](02_文档/05_答辩讲稿.md)
 - [演示流程](02_文档/06_演示流程.md)
-
----
-
-课程设计：刘丰源（总体架构、服务端、数据库、前端、联调）、李承宸（测试与对抗、文档与演示）。

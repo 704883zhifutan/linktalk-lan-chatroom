@@ -15,6 +15,7 @@ LinkTalk 全栈聊天室 · 自动化自测脚本（仅 Python 标准库）
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import socket
@@ -353,8 +354,46 @@ def main() -> int:
                                  and len(str(row.get("token_prefix", ""))) <= 12 for row in samples),
            str(samples[:1]))
 
-        # 9. 退出 -----------------------------------------------------------
-        print("\n[9] 退出登录")
+        # 9. 图片消息 -------------------------------------------------------
+        print("\n[9] 图片消息")
+        tiny_png = (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+            "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        status, uploaded = http("POST", "/api/upload", {
+            "data": tiny_png, "mime": "image/png", "name": "tiny.png",
+        }, token=TOKEN)
+        img_url = uploaded.get("url", "") if isinstance(uploaded, dict) else ""
+        ok("上传 PNG 图片", status == 200 and img_url.startswith("/uploads/")
+           and uploaded.get("mime") == "image/png", str(uploaded)[:120])
+
+        img_ok = False
+        if img_url:
+            try:
+                with urllib.request.urlopen(BASE + img_url, timeout=5) as resp:
+                    head = resp.read(8)
+                    img_ok = resp.status == 200 and head == b"\x89PNG\r\n\x1a\n"
+            except Exception:
+                img_ok = False
+        ok("图片静态地址可访问", img_ok)
+
+        status, img_msg = http("POST", f"/api/rooms/{lobby['id']}/messages", {
+            "content": img_url, "kind": "image", "client_id": "selftest-img-1",
+        }, token=TOKEN)
+        ok("发送图片消息", status == 200 and img_msg.get("message", {}).get("kind") == "image",
+           str(img_msg)[:120])
+        _, history = http("GET", f"/api/rooms/{lobby['id']}/messages?limit=20", token=TOKEN)
+        ok("历史消息保留图片类型",
+           any(m.get("kind") == "image" and m.get("content") == img_url
+               for m in history.get("messages", [])))
+
+        status, bad_img = http("POST", "/api/upload", {
+            "data": base64.b64encode(b"<svg onload=alert(1)></svg>").decode(),
+        }, token=TOKEN)
+        ok("拒绝伪装成图片的 SVG", status == 400, f"status={status}")
+
+        # 10. 退出 ----------------------------------------------------------
+        print("\n[10] 退出登录")
         status, _ = http("POST", "/api/logout", {}, token=TOKEN)
         ok("退出登录", status == 200)
         status, _ = http("GET", "/api/me", token=TOKEN)

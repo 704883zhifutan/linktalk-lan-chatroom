@@ -162,11 +162,13 @@ def same_machine_hint() -> list[dict]:
 
 
 def choose(found: list[dict]) -> dict:
-    """优先同网段、UDP 发现的服务；否则取第一个。"""
-    local_prefixes = {".".join(ip.split(".")[:3]) for ip in local_ipv4()}
+    """优先别人的服务端，其次同网段、UDP 发现的服务；避免把本机当成服务端。"""
+    local_ips = set(local_ipv4())
+    local_prefixes = {".".join(ip.split(".")[:3]) for ip in local_ips}
     found = sorted(
         found,
         key=lambda x: (
+            0 if str(x.get("lan_ip", "")) not in local_ips else 1,
             0 if ".".join(str(x.get("lan_ip", "")).split(".")[:3]) in local_prefixes else 1,
             0 if x.get("discovered_by") == "UDP 广播" else 1,
             str(x.get("lan_ip")),
@@ -198,8 +200,9 @@ def main(argv=None) -> int:
     print(f"  正在广播寻找服务端（UDP {DISCOVERY_PORT}）…")
 
     found = udp_discover(args.timeout)
-    if not found:
-        found = same_machine_hint()
+    # 即使 UDP 找到了本机服务端，也把上次服务端留下的 server_info.json 一起纳入候选，
+    # 这样从别人电脑复制过来的包仍能找到原来的主机。
+    found.extend(same_machine_hint())
     if not found:
         found = scan_subnet()
 
@@ -226,6 +229,10 @@ def main(argv=None) -> int:
         print(f"  {mark} {item['access_url']}   ({item.get('discovered_by', '')} · {item.get('hostname', '')})")
     print()
     print(f"[加入] {best['access_url']}")
+    if best["lan_ip"] in set(local_ipv4()):
+        print("[注意] 这是这台电脑自己启动的服务端，不是别人的聊天室。")
+        print("       如果要加入别人的聊天室，请先关闭本机的服务端窗口，")
+        print("       再手动输入对方的地址（服务端窗口里显示的局域网地址）。")
 
     if args.print_only:
         print(best["access_url"])
