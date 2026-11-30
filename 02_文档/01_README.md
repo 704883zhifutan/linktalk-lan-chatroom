@@ -123,6 +123,19 @@ python server.py --reset          :: 清空数据库重新初始化（谨慎）
 
 Key 只保存在本机配置文件里，不会写进数据库或前端。
 
+### 为什么公开仓库里没有 config.json
+
+`config.json` 保存的是本机私密配置，其中 `ai.api_key` 是真实密钥。如果公开仓库跟踪它，Key 会随提交进入 Git 历史；即使后来删除文件，历史里仍然可以翻到，很难彻底清理。
+
+所以仓库采用“模板 + 忽略”的方式：
+
+- 只提交 `config.example.json`，`api_key` 为空；
+- `.gitignore` 忽略本机的 `config.json`，真实 Key 不会被 `git status` 看到；
+- 使用者复制模板后填写自己的 Key；
+- 如果 Key 曾经被提交，应立即去模型平台轮换，并重写 Git 历史。
+
+本机交付包为了开箱即用仍保留 `config.json`，但它已被 Git 忽略，不会出现在公开仓库里。
+
 ## 七、自动化测试
 
 ```bat

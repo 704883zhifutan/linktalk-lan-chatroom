@@ -72,6 +72,19 @@ cp 01_系统源码/config.example.json 01_系统源码/config.json
 
 > 安全提示：`config.json` 已被 `.gitignore` 忽略，真实 Key 只保存在本机；仓库里只有 `config.example.json`，`api_key` 为空。不要把真实 Key 提交到 Git。
 
+## 为什么仓库里没有 `config.json`
+
+`config.json` 里保存的是本机私密配置，其中 `ai.api_key` 是真实调用密钥。公开仓库一旦跟踪这个文件，Key 就会随提交进入 Git 历史；即使后来删除文件，历史记录里仍然可以翻到，很难彻底清理。
+
+因此仓库采用“模板 + 忽略”的方式：
+
+- 仓库只提交 `01_系统源码/config.example.json`，其中 `api_key` 留空；
+- `.gitignore` 忽略 `01_系统源码/config.json`，本机的真实 Key 不会被 `git status` 看到，也不会被误提交；
+- 使用者第一次运行时复制模板并按需填写自己的 Key；
+- 如果某个 Key 曾经被提交过，应当立即到模型平台控制台轮换，并重写 Git 历史，而不是只删文件。
+
+这也是当前仓库历史里看不到真实 Key 的原因。
+
 ## 测试
 
 ```bash
